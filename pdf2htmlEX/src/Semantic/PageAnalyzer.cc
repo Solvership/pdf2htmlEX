@@ -49,8 +49,8 @@ namespace {
  * table without headings, the cells of a row covering fewer columns than the
  * table go to the column where they are drawn, between the texts of the rows
  * that cover every column. A cell only moves right (a missing element never
- * adds a column); a row with spanning cells, or whose cells would not land in
- * distinct columns in order, is kept.
+ * adds a column); a row with spanning cells, with text running across
+ * columns, or whose cells would not land in distinct columns in order, is kept.
  */
 void place_short_rows(const PageInput & in, Table & t)
 {
@@ -111,12 +111,17 @@ void place_short_rows(const PageInput & in, Table & t)
         vector<int> other = covered[r];
         for (size_t k : row)
             --other[t.cells[k].col];
+        auto column_at = [&](double x) {
+            return (int)(std::upper_bound(bounds.begin(), bounds.end(), x) - bounds.begin());
+        };
         vector<int> to;
         for (size_t k : row)
         {
-            int q = (int)(std::upper_bound(bounds.begin(), bounds.end(), text[k].cx()) - bounds.begin());
-            // in order, never left of the structure's column, on a free column
-            if ((!to.empty() && q <= to.back()) || q < t.cells[k].col || other[q] > 0)
+            int q = column_at(text[k].x0);
+            // within one column (a wide cell of a row with fewer cells, as Word
+            // allows, starts where the structure says), in order, never left of
+            // the structure's column, on a free column
+            if (column_at(text[k].x1) != q || (!to.empty() && q <= to.back()) || q < t.cells[k].col || other[q] > 0)
                 break;
             to.push_back(q);
         }
