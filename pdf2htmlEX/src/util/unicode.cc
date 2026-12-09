@@ -42,8 +42,8 @@ Unicode map_to_private(CharCode code)
  * A glyph gets a single code point, so a ligature whose text is several
  * letters ("f" "i" in the ToUnicode map, or a glyph named "f_i") would get a
  * private-use one, and its letters would be lost from the text. The Latin
- * ligatures have a code point of their own (U+FB00-FB06), which normalizes
- * (NFKC) to the letters. 0 if the letters are not one of them.
+ * ligatures have a code point of their own (U+FB00-FB06, and IJ / ij), which
+ * normalizes (NFKC) to the letters. 0 if the letters are not one of them.
  */
 static Unicode latin_ligature(Unicode const * u, int len)
 {
@@ -55,6 +55,8 @@ static Unicode latin_ligature(Unicode const * u, int len)
         {0xFB04, 3, {'f', 'f', 'l'}},
         {0xFB05, 2, {0x17F, 't'}},
         {0xFB06, 2, {'s', 't'}},
+        {0x0132, 2, {'I', 'J'}},
+        {0x0133, 2, {'i', 'j'}},
     };
     for(const auto & l : ligatures)
         if(l.len == len && std::equal(u, u + len, l.letters))
@@ -82,6 +84,11 @@ static Unicode ligature_from_name(const char * cname)
         start = end + 1;
     }
     return latin_ligature(letters, len);
+}
+
+static bool is_latin_ligature(Unicode u)
+{
+    return (u >= 0xFB00 && u <= 0xFB06) || u == 0x0132 || u == 0x0133;
 }
 
 Unicode unicode_from_font (CharCode code, GfxFont * font)
@@ -112,7 +119,7 @@ Unicode check_unicode(Unicode const * u, int len, CharCode code, GfxFont * font)
     {
         // no ToUnicode entry: only a ligature is taken from the glyph name here
         Unicode ou = unicode_from_font(code, font);
-        return (ou >= 0xFB00 && ou <= 0xFB06) ? ou : map_to_private(code);
+        return is_latin_ligature(ou) ? ou : map_to_private(code);
     }
 
     if(len == 1)
