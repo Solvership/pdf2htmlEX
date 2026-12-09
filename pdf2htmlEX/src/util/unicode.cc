@@ -4,7 +4,9 @@
  * Copyright (C) 2012-2014 Lu Wang <coolwanglu@gmail.com>
  */
 
+#include <algorithm>
 #include <iostream>
+#include <string>
 
 #include <GlobalParams.h>
 
@@ -36,6 +38,52 @@ Unicode map_to_private(CharCode code)
     return private_mapping;
 }
 
+/*
+ * A glyph gets a single code point, so a ligature whose text is several
+ * letters ("f" "i" in the ToUnicode map, or a glyph named "f_i") would get a
+ * private-use one, and its letters would be lost from the text. The Latin
+ * ligatures have a code point of their own (U+FB00-FB06), which normalizes
+ * (NFKC) to the letters. 0 if the letters are not one of them.
+ */
+static Unicode latin_ligature(Unicode const * u, int len)
+{
+    static const struct { Unicode ligature; int len; Unicode letters[3]; } ligatures[] = {
+        {0xFB00, 2, {'f', 'f'}},
+        {0xFB01, 2, {'f', 'i'}},
+        {0xFB02, 2, {'f', 'l'}},
+        {0xFB03, 3, {'f', 'f', 'i'}},
+        {0xFB04, 3, {'f', 'f', 'l'}},
+        {0xFB05, 2, {0x17F, 't'}},
+        {0xFB06, 2, {'s', 't'}},
+    };
+    for(const auto & l : ligatures)
+        if(l.len == len && std::equal(u, u + len, l.letters))
+            return l.ligature;
+    return 0;
+}
+
+// the glyph name of a ligature by its parts ("f_i", "f_f_l"), as the Adobe Glyph List names them
+static Unicode ligature_from_name(const char * cname)
+{
+    std::string name = cname;
+    if(name.find('_') == std::string::npos)
+        return 0;
+    Unicode letters[3];
+    int len = 0;
+    size_t start = 0;
+    while(start <= name.size())
+    {
+        size_t end = name.find('_', start);
+        if(end == std::string::npos)
+            end = name.size();
+        if(len == 3)
+            return 0;
+        letters[len++] = globalParams->mapNameToUnicodeText(name.substr(start, end - start).c_str());
+        start = end + 1;
+    }
+    return latin_ligature(letters, len);
+}
+
 Unicode unicode_from_font (CharCode code, GfxFont * font)
 {
     if(!font->isCIDFont())
@@ -49,6 +97,9 @@ Unicode unicode_from_font (CharCode code, GfxFont * font)
             Unicode ou = globalParams->mapNameToUnicodeText(cname);
             if(!is_illegal_unicode(ou))
                 return ou;
+            ou = ligature_from_name(cname);
+            if(ou)
+                return ou;
         }
     }
 
@@ -58,13 +109,21 @@ Unicode unicode_from_font (CharCode code, GfxFont * font)
 Unicode check_unicode(Unicode const * u, int len, CharCode code, GfxFont * font)
 {
     if(len == 0)
-        return map_to_private(code);
+    {
+        // no ToUnicode entry: only a ligature is taken from the glyph name here
+        Unicode ou = unicode_from_font(code, font);
+        return (ou >= 0xFB00 && ou <= 0xFB06) ? ou : map_to_private(code);
+    }
 
     if(len == 1)
     {
         if(!is_illegal_unicode(*u))
             return *u;
     }
+
+    Unicode ligature = latin_ligature(u, len);
+    if(ligature)
+        return ligature;
 
     return unicode_from_font(code, font);
 }
