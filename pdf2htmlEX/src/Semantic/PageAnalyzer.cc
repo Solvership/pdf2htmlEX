@@ -41,6 +41,92 @@ Options Options::from_param(const Param & param)
 
 namespace {
 
+/*
+ * Chromium (Skia) leaves the structure elements of empty cells out of a
+ * tagged PDF, so the cells after an empty one are numbered too far left
+ * ("Total | | 1.590 | 1.410" puts 1.590 under the note column). Cells naming
+ * their column headings are placed by the structure (StructureMapper); in a
+ * table without headings, the cells of a row covering fewer columns than the
+ * table go to the column where they are drawn, between the texts of the rows
+ * that cover every column. A cell only moves right (a missing element never
+ * adds a column); a row with spanning cells, or whose cells would not land in
+ * distinct columns in order, is kept.
+ */
+void place_short_rows(const PageInput & in, Table & t)
+{
+    if (t.cols < 2 || t.rows < 2)
+        return;
+    vector<Box> text(t.cells.size());
+    for (size_t k = 0; k < t.cells.size(); ++k)
+        for (int ci : t.cells[k].chars)
+        {
+            const Char & ch = in.chars[ci];
+            if (ch.text.empty() || ch.is_space())
+                continue;
+            if (ch.dir != 0)
+                return;
+            text[k].expand(ch.box);
+        }
+    vector<vector<int>> covered(t.rows, vector<int>(t.cols, 0));
+    for (const auto & c : t.cells)
+        for (int r = c.row; r < c.row + c.rowspan && r < t.rows; ++r)
+            for (int q = c.col; q < c.col + c.colspan && q < t.cols; ++q)
+                ++covered[r][q];
+    auto full = [&](int r) {
+        return std::all_of(covered[r].begin(), covered[r].end(), [](int n) { return n > 0; });
+    };
+
+    // the extent of each column's text in the full rows
+    vector<double> left(t.cols, 1e30), right(t.cols, -1e30);
+    for (size_t k = 0; k < t.cells.size(); ++k)
+    {
+        const Cell & c = t.cells[k];
+        if (c.colspan == 1 && text[k].valid() && full(c.row))
+        {
+            left[c.col] = min(left[c.col], text[k].x0);
+            right[c.col] = max(right[c.col], text[k].x1);
+        }
+    }
+    for (int q = 0; q < t.cols; ++q)
+        if (left[q] > right[q] || (q > 0 && left[q] < right[q - 1]))
+            return;
+    // column q holds x in [bounds[q - 1], bounds[q]): the middle of the gap between texts
+    vector<double> bounds;
+    for (int q = 1; q < t.cols; ++q)
+        bounds.push_back((right[q - 1] + left[q]) / 2);
+
+    for (int r = 0; r < t.rows; ++r)
+    {
+        if (full(r))
+            continue;
+        vector<size_t> row;
+        for (size_t k = 0; k < t.cells.size(); ++k)
+            if (t.cells[k].row == r)
+                row.push_back(k);
+        std::sort(row.begin(), row.end(), [&](size_t a, size_t b) { return t.cells[a].col < t.cells[b].col; });
+        if (row.empty() || std::any_of(row.begin(), row.end(), [&](size_t k) {
+                return t.cells[k].colspan > 1 || t.cells[k].rowspan > 1 || !text[k].valid(); }))
+            continue;
+        // the columns of this row spanned by cells of the rows above
+        vector<int> other = covered[r];
+        for (size_t k : row)
+            --other[t.cells[k].col];
+        vector<int> to;
+        for (size_t k : row)
+        {
+            int q = (int)(std::upper_bound(bounds.begin(), bounds.end(), text[k].cx()) - bounds.begin());
+            // in order, never left of the structure's column, on a free column
+            if ((!to.empty() && q <= to.back()) || q < t.cells[k].col || other[q] > 0)
+                break;
+            to.push_back(q);
+        }
+        if (to.size() != row.size())
+            continue;
+        for (size_t i = 0; i < row.size(); ++i)
+            t.cells[row[i]].col = to[i];
+    }
+}
+
 void build_tagged_tables(const PageInput & in, vector<bool> & taken, vector<Table> & tables)
 {
     std::map<string, size_t> key2t;
@@ -100,6 +186,7 @@ void build_tagged_tables(const PageInput & in, vector<bool> & taken, vector<Tabl
             t.rows = max(t.rows, c.row + c.rowspan);
             t.cols = max(t.cols, c.col + c.colspan);
         }
+        place_short_rows(in, t);
     }
 }
 
