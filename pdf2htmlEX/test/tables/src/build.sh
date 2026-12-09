@@ -17,4 +17,8 @@ done
 for f in tagged_*.html; do
     soffice -env:UserInstallation=file:///tmp/lo-profile --headless --infilter="HTML (StarWriter)" --convert-to "$TAGGED" --outdir "$OUT" "$f" >/dev/null
 done
+# Chromium tags its PDFs, and leaves the elements of empty cells out
+for f in chrome_*.html; do
+    chromium --headless=new --no-sandbox --disable-gpu --no-pdf-header-footer --print-to-pdf="$OUT/${f%.html}.pdf" "file://$PWD/$f" 2>/dev/null
+done
 ls -l "$OUT"/*.pdf

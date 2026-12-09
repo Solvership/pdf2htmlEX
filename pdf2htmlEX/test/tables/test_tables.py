@@ -79,11 +79,13 @@ class TableTests(unittest.TestCase):
     def setUpClass(cls):
         cls.out = tempfile.mkdtemp(prefix='p2h-tables-')
         cls.results = {}
+        cls.semantic = {}
         for f in sorted(os.listdir(HERE)):
             if f.endswith('.pdf'):
                 name = f[:-4]
                 _, sem = convert(os.path.join(HERE, f), cls.out, OPTIONS.get(name, []))
                 cls.results[name] = summarize(sem)
+                cls.semantic[name] = sem
         if GEN:
             os.makedirs(EXPECTED, exist_ok=True)
             for name, res in cls.results.items():
@@ -265,6 +267,31 @@ class TableTests(unittest.TestCase):
         self.assertEqual((t['rows'], t['cols']), (4, 3))
         self.assertEqual(t['cells'][0], ['Opis', '2025.', '2024.'])
         self.assertEqual(t['cells'][3], ['Ukupno', '440.932', '403.927'])
+
+    def test_tagged_empty_cells_keep_their_columns(self):
+        # Chromium leaves the elements of empty cells out: the amounts of a total
+        # without a note number are still under their years
+        t = self.semantic['chrome_empty_cells']['pages'][0]['tables'][0]
+        self.assertEqual((t['source'], t['cols']), ('tagged', 4))
+        rows = {}
+        for c in t['cells']:
+            rows.setdefault(c['r'], {})[c['c']] = c['text']
+        self.assertEqual(rows[1], {0: 'Nekretnine, postrojenja i oprema', 1: '5', 2: '1.250', 3: '1.100'})
+        self.assertEqual(rows[3], {0: 'Ukupno dugotrajna imovina', 2: '1.590', 3: '1.410'})
+        self.assertEqual(rows[4], {0: 'Imovina namijenjena prodaji', 3: '25'})
+        self.assertEqual(rows[5], {0: 'Ukupno imovina', 2: '1.590', 3: '1.435'})
+        # the character ranges of the HTML line carry the same columns
+        with open(os.path.join(self.out, 'chrome_empty_cells.html'), encoding='utf-8') as f:
+            sems = re.findall(r'data-sem="([^"]*)"', f.read())
+        self.assertIn('t:p1t0:3:0@0-25 t:p1t0:3:2@26-31 t:p1t0:3:3@32-37', sems)
+        # without heading cells (no Headers to follow) the cells go where they are drawn
+        t = self.semantic['chrome_empty_cells']['pages'][0]['tables'][1]
+        self.assertEqual((t['source'], t['cols']), ('tagged', 4))
+        rows = {}
+        for c in t['cells']:
+            rows.setdefault(c['r'], {})[c['c']] = c['text']
+        self.assertEqual(rows[2], {0: 'Zadržana dobit', 2: '420', 3: '300'})
+        self.assertEqual(rows[3], {0: 'Ukupno kapital', 3: '800'})
 
     def test_copy_joins_hyphenated_words(self):
         """Lines marked data-hy end with a hyphen added at the line break: copy joins the word."""

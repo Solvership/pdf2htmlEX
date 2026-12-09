@@ -232,6 +232,33 @@ static int int_attr(const StructElement * e, Attribute::Type type, int def)
     return def;
 }
 
+// Object::getString() gives a std::string from Poppler 25 on, a GooString before
+static string str_of(const std::string & s) { return s; }
+static string str_of(const GooString * s) { return s ? s->toStr() : string(); }
+
+/*
+ * The column given by the column headings a cell names (Headers): the
+ * rightmost start among the heading cells of other rows, -1 if none is known.
+ * The deepest heading of a nested header starts rightmost.
+ */
+static int headers_column(const StructElement * cell, int row, const std::map<string, pair<int, int>> & heading_at)
+{
+    const Attribute * a = cell->findAttribute(Attribute::Headers);
+    if (!a || !a->getValue() || !a->getValue()->isArray())
+        return -1;
+    int col = -1;
+    for (int i = 0; i < a->getValue()->arrayGetLength(); ++i)
+    {
+        Object id = a->getValue()->arrayGet(i);
+        if (!id.isString())
+            continue;
+        auto it = heading_at.find(str_of(id.getString()));
+        if (it != heading_at.end() && it->second.first != row)
+            col = std::max(col, it->second.second);
+    }
+    return col;
+}
+
 void StructureMapper::process_table(const StructElement * table, Ctx & ctx)
 {
     string key = "S" + std::to_string(table_counter++);
@@ -268,6 +295,7 @@ void StructureMapper::process_table(const StructElement * table, Ctx & ctx)
     find_rows(table, false);
 
     std::set<pair<int, int>> occupied;
+    std::map<string, pair<int, int>> heading_at; // ID of a heading cell -> its row and column
     for (size_t r = 0; r < rows.size(); ++r)
     {
         const StructElement * tr = rows[r].first;
@@ -283,6 +311,24 @@ void StructureMapper::process_table(const StructElement * table, Ctx & ctx)
                 ++col;
             int rs = int_attr(cell, Attribute::RowSpan, 1);
             int cs = int_attr(cell, Attribute::ColSpan, 1);
+            /*
+             * Chromium (Skia) leaves the elements of empty cells out, so the
+             * cells after an empty one would be counted one column too far
+             * left. Its cells name their column headings: a cell goes right to
+             * their column when that is free (a missing element never adds one).
+             */
+            int hc = headers_column(cell, (int)r, heading_at);
+            if (hc > col)
+            {
+                bool fits = true;
+                for (int dr = 0; dr < rs; ++dr)
+                    for (int dc = 0; dc < cs; ++dc)
+                        fits = fits && !occupied.count({(int)r + dr, hc + dc});
+                if (fits)
+                    col = hc;
+            }
+            if (cell->getType() == StructElement::TH && cell->getID())
+                heading_at[str_of(cell->getID())] = {(int)r, col};
             for (int dr = 0; dr < rs; ++dr)
                 for (int dc = 0; dc < cs; ++dc)
                     occupied.insert({(int)r + dr, col + dc});
