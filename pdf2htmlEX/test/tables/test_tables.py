@@ -32,6 +32,7 @@ GEN = bool(os.environ.get('P2H_TEST_GEN'))
 OPTIONS = {
     'borderless': ['--table-detect', 'all'],
     'twocolumn': ['--table-detect', 'all'],
+    'office_ligatures': ['--tounicode', '1'],  # as the document job converts
 }
 
 
@@ -261,6 +262,18 @@ class TableTests(unittest.TestCase):
         paras = self.results['statement']['paragraphs']
         self.assertTrue(any('financijskih' in p for p in paras))
         self.assertFalse(any('ﬁ' in p for p in paras))
+
+    def test_ligature_glyphs_keep_their_letters(self):
+        # LibreOffice writes "fi" and "fl" as ligature glyphs whose ToUnicode is two
+        # letters; the HTML text gets the ligature's code point, not a private-use one
+        import unicodedata
+        with open(os.path.join(self.out, 'office_ligatures.html'), encoding='utf-8') as f:
+            text = re.sub(r'<[^>]+>', '', re.search(r'<div id="page-container">(.*)</div>', f.read(), re.S).group(1))
+        self.assertFalse([c for c in text if 0xE000 <= ord(c) <= 0xF8FF or ord(c) >= 0xF0000])
+        self.assertTrue(any(0xFB00 <= ord(c) <= 0xFB06 for c in text))  # the glyph is still the ligature
+        letters = unicodedata.normalize('NFKC', text)
+        for word in ('financijski', 'Fluktuacija', 'fiksnih', 'efikasnost'):
+            self.assertIn(word, letters)
 
     def test_tagged_spacer_rows_and_columns_dropped(self):
         t = self.results['tagged_spacer']['tables'][0]
