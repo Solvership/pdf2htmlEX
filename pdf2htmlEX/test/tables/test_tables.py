@@ -292,6 +292,8 @@ class TableTests(unittest.TestCase):
             rows.setdefault(c['r'], {})[c['c']] = c['text']
         self.assertEqual(rows[2], {0: 'Zadržana dobit', 2: '420', 3: '300'})
         self.assertEqual(rows[3], {0: 'Ukupno kapital', 3: '800'})
+        # a row with fewer cells, its last one running across the columns: it stays where it starts
+        self.assertEqual(rows[4], {0: 'Dividenda', 1: '13', 2: 'bit će predložena glavnoj skupštini u lipnju 2026.'})
 
     def test_copy_joins_hyphenated_words(self):
         """Lines marked data-hy end with a hyphen added at the line break: copy joins the word."""
