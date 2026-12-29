@@ -23,9 +23,9 @@ using std::none_of;
 using std::cerr;
 using std::endl;
 
-void HTMLRenderer::drawString(GfxState * state, const GooString * s)
+void HTMLRenderer::drawString(GfxState * state, DrawStringArg s)
 {
-    if(s->getLength() == 0)
+    if(str_of(s).size() == 0)
         return;
 
     auto font = state->getFont();
@@ -41,7 +41,7 @@ void HTMLRenderer::drawString(GfxState * state, const GooString * s)
 
 
     if(state->getFont()
-        && ( (state->getFont()->getWMode())
+        && ( font_is_vertical(state->getFont().get())
             || ((state->getFont()->getType() == fontType3) && (!param.process_type3))
             || (state->getRender() >= 4)
            )
@@ -58,8 +58,8 @@ void HTMLRenderer::drawString(GfxState * state, const GooString * s)
 
     // Now ready to output
     // get the unicodes
-    const char *p = (s->toStr()).c_str();
-    int len = s->getLength();
+    const char *p = str_of(s).c_str();
+    int len = str_of(s).size();
 
     //accumulated displacement of chars in this string, in text object space
     double dx = 0;
@@ -117,6 +117,29 @@ void HTMLRenderer::drawString(GfxState * state, const GooString * s)
         }
 
         tracer.draw_char(state, dx, dy, width, height, !drawChars || inTransparencyGroup);
+        if (param.semantic_tables)
+        {
+            int mcid = -1;
+            for (auto it = mcid_stack.rbegin(); it != mcid_stack.rend(); ++it)
+                if (*it >= 0) { mcid = *it; break; }
+            char_mcids.push_back(mcid);
+            char_dirs.push_back((float)tracer.last_char_dir[0]);
+            char_dirs.push_back((float)tracer.last_char_dir[1]);
+            // visual font size in pt
+            char_ems.push_back((float)(cur_text_state.font_size * cur_text_state.font_info->font_size_scale / text_scale_factor1));
+            std::string utext;
+            if (u && uLen > 0 && none_of(u, u + uLen, is_illegal_unicode))
+                for (int k = 0; k < uLen; ++k)
+                    append_utf8(utext, u[k]);
+            else
+            {
+                // no unicode in the PDF: a glyph that draws nothing is a space
+                const auto & blank = cur_text_state.font_info->blank_codes;
+                if (code < blank.size() && blank[code])
+                    utext = " ";
+            }
+            char_unicode.push_back(std::move(utext));
+        }
 
         bool is_space = false;
         if (n == 1 && *p == ' ') 
@@ -188,6 +211,9 @@ void HTMLRenderer::drawString(GfxState * state, const GooString * s)
 
 bool HTMLRenderer::is_char_covered(int index)
 {
+    // chars are tracked for the semantic layer too, but only hidden with visibility correction
+    if (!param.correct_text_visibility)
+        return false;
     auto covered = covered_text_detector.get_chars_covered();
     if (index < 0 || index >= (int)covered.size())
     {

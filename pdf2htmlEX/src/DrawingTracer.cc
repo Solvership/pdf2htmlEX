@@ -7,8 +7,12 @@
 
 #include "GfxFont.h"
 
+#include <algorithm>
+#include <cmath>
+
 #include "util/math.h"
 #include "DrawingTracer.h"
+#include "util/poppler_compat.h"
 
 #if !ENABLE_SVG
 #error "ENABLE_SVG must be enabled"
@@ -38,7 +42,7 @@ void DrawingTracer::reset(GfxState *state)
     Matrix ctm, ictm;
     state->getCTM(&ctm);
     ctm.invertTo(&ictm);
-    tm_transform_bbox(ictm.m, pbox);
+    tm_transform_bbox(dptr(ictm.m), pbox);
     cairo_rectangle_t page_box { pbox[0], pbox[1], pbox[2] - pbox[0], pbox[3] - pbox[1] };
     cairo_surface_t * surface = cairo_recording_surface_create(CAIRO_CONTENT_COLOR_ALPHA, &page_box);
     cairo = cairo_create(surface);
@@ -67,7 +71,7 @@ void DrawingTracer::finish()
 // and should trace ctm changes ourself (via cairo).
 void DrawingTracer::update_ctm(GfxState *state, double m11, double m12, double m21, double m22, double m31, double m32)
 {
-    if (!param.correct_text_visibility)
+    if (!tracing())
         return;
 
     double *tmp = new double[6];
@@ -86,7 +90,7 @@ void DrawingTracer::update_ctm(GfxState *state, double m11, double m12, double m
 
 void DrawingTracer::clip(GfxState * state, bool even_odd)
 {
-    if (!param.correct_text_visibility)
+    if (!tracing())
         return;
     do_path(state, state->getPath());
     cairo_set_fill_rule(cairo, even_odd? CAIRO_FILL_RULE_EVEN_ODD : CAIRO_FILL_RULE_WINDING);
@@ -103,7 +107,7 @@ void DrawingTracer::clip(GfxState * state, bool even_odd)
 
 void DrawingTracer::clip_to_stroke_path(GfxState * state)
 {
-    if (!param.correct_text_visibility)
+    if (!tracing())
         return;
 
     printf("TODO:clip_to_stroke_path\n");
@@ -112,7 +116,7 @@ void DrawingTracer::clip_to_stroke_path(GfxState * state)
 
 void DrawingTracer::save()
 {
-    if (!param.correct_text_visibility)
+    if (!tracing())
         return;
     cairo_save(cairo);
     double *e = new double[6];
@@ -125,7 +129,7 @@ void DrawingTracer::save()
 }
 void DrawingTracer::restore()
 {
-    if (!param.correct_text_visibility)
+    if (!tracing())
         return;
     cairo_restore(cairo);
     ctm_stack.pop_back();
@@ -186,8 +190,86 @@ void DrawingTracer::do_path(GfxState * state, const GfxPath * path)
     }
 }
 
+/*
+ * Clip an axis-aligned segment to a box; false if nothing is left.
+ * Other segments are kept as they are (they are not rules anyway).
+ */
+static bool clip_segment(const double * cbox, double & x0, double & y0, double & x1, double & y1)
+{
+    const double eps = 0.01;
+    if (std::abs(y0 - y1) < eps)
+    {
+        if (y0 < cbox[1] - eps || y0 > cbox[3] + eps)
+            return false;
+        double lo = std::max(std::min(x0, x1), cbox[0]), hi = std::min(std::max(x0, x1), cbox[2]);
+        if (lo > hi)
+            return false;
+        x0 = lo;
+        x1 = hi;
+    }
+    else if (std::abs(x0 - x1) < eps)
+    {
+        if (x0 < cbox[0] - eps || x0 > cbox[2] + eps)
+            return false;
+        double lo = std::max(std::min(y0, y1), cbox[1]), hi = std::min(std::max(y0, y1), cbox[3]);
+        if (lo > hi)
+            return false;
+        y0 = lo;
+        y1 = hi;
+    }
+    return true;
+}
+
+static bool is_white(const GfxRGB & rgb)
+{
+    return colToDbl(rgb.r) > 0.97 && colToDbl(rgb.g) > 0.97 && colToDbl(rgb.b) > 0.97;
+}
+
 void DrawingTracer::stroke(GfxState * state)
 {
+    if (!tracing())
+        return;
+
+    // Collect straight axis-aligned segments as potential table rulings
+    if (on_rule_drawn && state->getStrokeOpacity() > 0)
+    {
+        double lwx = sqrt(0.5), lwy = sqrt(0.5);
+        tm_transform(ctm_stack.back(), lwx, lwy, true);
+        double lw = sqrt(lwx * lwx + lwy * lwy) * state->getLineWidth();
+        GfxRGB rgb;
+        state->getStrokeRGB(&rgb);
+        bool white = is_white(rgb);
+        // only the visible part: clipped to the current clip area
+        double cbox[4];
+        cairo_clip_extents(cairo, cbox, cbox + 1, cbox + 2, cbox + 3);
+        const GfxPath * path = state->getPath();
+        for (int i = 0; i < path->getNumSubpaths(); ++i) {
+            const GfxSubpath * subpath = path->getSubpath(i);
+            int n = subpath->getNumPoints();
+            if (n <= 0)
+                continue;
+            double px = subpath->getX(0), py = subpath->getY(0);
+            xform_pt(px, py);
+            for (int j = 1; j < n; ) {
+                if (subpath->getCurve(j)) {
+                    px = subpath->getX(j + 2);
+                    py = subpath->getY(j + 2);
+                    xform_pt(px, py);
+                    j += 3;
+                    continue;
+                }
+                double x = subpath->getX(j), y = subpath->getY(j);
+                xform_pt(x, y);
+                double x0 = px, y0 = py, x1 = x, y1 = y;
+                if (clip_segment(cbox, x0, y0, x1, y1))
+                    on_rule_drawn(x0, y0, x1, y1, lw, RULE_STROKE, white);
+                px = x;
+                py = y;
+                ++j;
+            }
+        }
+    }
+
     if (!param.correct_text_visibility)
         return;
 
@@ -279,6 +361,16 @@ void DrawingTracer::stroke(GfxState * state)
 
 void DrawingTracer::fill(GfxState * state, bool even_odd)
 {
+    if (!tracing())
+        return;
+
+    if (on_rule_drawn && state->getFillOpacity() > 0)
+    {
+        GfxRGB rgb;
+        state->getFillRGB(&rgb);
+        emit_fill_rects(state->getPath(), is_white(rgb));
+    }
+
     if (!param.correct_text_visibility)
         return;
 
@@ -298,6 +390,51 @@ void DrawingTracer::fill(GfxState * state, bool even_odd)
 #endif
 
     draw_non_char_bbox(state, fbox, 1);
+}
+
+// Report every axis-aligned rectangular subpath of a filled path
+void DrawingTracer::emit_fill_rects(const GfxPath * path, bool white)
+{
+    double cbox[4];
+    cairo_clip_extents(cairo, cbox, cbox + 1, cbox + 2, cbox + 3);
+    for (int i = 0; i < path->getNumSubpaths(); ++i) {
+        const GfxSubpath * subpath = path->getSubpath(i);
+        int n = subpath->getNumPoints();
+        if (n < 4 || n > 5)
+            continue;
+        double xs[5], ys[5];
+        bool ok = true;
+        for (int j = 0; j < n; ++j) {
+            if (subpath->getCurve(j)) { ok = false; break; }
+            xs[j] = subpath->getX(j);
+            ys[j] = subpath->getY(j);
+            xform_pt(xs[j], ys[j]);
+        }
+        if (!ok)
+            continue;
+        if (n == 5 && !(equal(xs[4], xs[0]) && equal(ys[4], ys[0])))
+            continue;
+        // every edge must be horizontal or vertical
+        for (int j = 0; j < 4 && ok; ++j) {
+            int k = (j + 1) % 4;
+            if (!(std::abs(xs[j] - xs[k]) < 0.01 || std::abs(ys[j] - ys[k]) < 0.01))
+                ok = false;
+        }
+        if (!ok)
+            continue;
+        double x0 = std::min(std::min(xs[0], xs[1]), std::min(xs[2], xs[3]));
+        double x1 = std::max(std::max(xs[0], xs[1]), std::max(xs[2], xs[3]));
+        double y0 = std::min(std::min(ys[0], ys[1]), std::min(ys[2], ys[3]));
+        double y1 = std::max(std::max(ys[0], ys[1]), std::max(ys[2], ys[3]));
+        // only the visible part
+        x0 = std::max(x0, cbox[0]);
+        y0 = std::max(y0, cbox[1]);
+        x1 = std::min(x1, cbox[2]);
+        y1 = std::min(y1, cbox[3]);
+        if (x0 > x1 || y0 > y1)
+            continue;
+        on_rule_drawn(x0, y0, x1, y1, 0, RULE_FILL, white);
+    }
 }
 
 void DrawingTracer::draw_non_char_bbox(GfxState * state, double * bbox, int what)
@@ -324,8 +461,12 @@ void DrawingTracer::draw_char_bbox(GfxState * state, double * bbox, int inTransp
         return;
     }
     if (!param.correct_text_visibility) {
-        double bbox[4] = { 0, 0, 0, 0 }; // bbox not relevant if not correcting text visibility
-        on_char_drawn(cairo, bbox);
+        if (!param.semantic_tables) {
+            double zero_bbox[4] = { 0, 0, 0, 0 }; // bbox not relevant if not correcting text visibility
+            on_char_drawn(cairo, zero_bbox);
+        } else {
+            on_char_drawn(cairo, bbox); // semantic analysis needs the real position
+        }
         return;
     }
 
@@ -371,7 +512,7 @@ void DrawingTracer::draw_char_bbox(GfxState * state, double * bbox, int inTransp
 
 void DrawingTracer::draw_image(GfxState *state)
 {
-    if (!param.correct_text_visibility)
+    if (!tracing())
         return;
 
     double x1, y1, x2, y2, x3, y3, x4, y4;
@@ -403,10 +544,10 @@ void DrawingTracer::draw_char(GfxState *state, double x, double y, double width,
 {
 //printf("x=%f,y=%f,width=%f,height=%f\n", x, y, width, height);
     Matrix tm, itm;
-    memcpy(tm.m, state->getTextMat(), sizeof(tm.m));
+    memcpy(dptr(tm.m), dptr(state->getTextMat()), 6 * sizeof(double));
 
 //printf("tm = %f,%f,%f,%f,%f,%f\n", tm.m[0], tm.m[1], tm.m[2], tm.m[3], tm.m[4], tm.m[5]);
-    double cx = state->getCurX(), cy = state->getCurY(), fs = state->getFontSize(),
+    double cx = cur_text_x(state), cy = cur_text_y(state), fs = state->getFontSize(),
         ry = state->getRise(), h = state->getHorizScaling();
 
 //printf("cx=%f,cy=%f,fs=%f,ry=%f,h=%f\n", cx,cy,fs,ry,h);
@@ -424,11 +565,13 @@ void DrawingTracer::draw_char(GfxState *state, double x, double y, double width,
 //printf("char_m = %f,%f,%f,%f,%f,%f\n", char_m[0], char_m[1], char_m[2], char_m[3], char_m[4], char_m[5]);
 
     double final_m[6];
-    tm_multiply(final_m, tm.m, char_m);
+    tm_multiply(final_m, dptr(tm.m), char_m);
 
 //printf("final_m = %f,%f,%f,%f,%f,%f\n", final_m[0], final_m[1], final_m[2], final_m[3], final_m[4], final_m[5]);
     double final_after_ctm[6];
     tm_multiply(final_after_ctm, ctm_stack.back(), final_m);
+    last_char_dir[0] = final_after_ctm[0];
+    last_char_dir[1] = final_after_ctm[1];
 //printf("final_after_ctm= %f,%f,%f,%f,%f,%f\n", final_after_ctm[0], final_after_ctm[1], final_after_ctm[2], final_after_ctm[3], final_after_ctm[4], final_after_ctm[5]);
     double inset = 0.1;
     double bbox[4] {inset*width, inset*height, (1-inset)*width, (1-inset)*height};

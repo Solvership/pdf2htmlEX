@@ -66,9 +66,13 @@
 #include "BackgroundRenderer/BackgroundRenderer.h"
 #include "CoveredTextDetector.h"
 #include "DrawingTracer.h"
+#include "Semantic/Semantic.h"
+#include "Semantic/StructureMapper.h"
+#include "Semantic/SemanticWriter.h"
 
 #include "util/const.h"
 #include "util/misc.h"
+#include "util/poppler_compat.h"
 
 
 namespace pdf2htmlEX {
@@ -107,7 +111,7 @@ struct HTMLRenderer : OutputDev
     // box is the crop box?
     virtual bool needClipToCropBox() { return true; }
 
-    virtual void setDefaultCTM(const double *ctm);
+    virtual void setDefaultCTM(DefaultCTMArg ctm) override;
 
     // Start a page.
     virtual void startPage(int pageNum, GfxState *state, XRef * xref);
@@ -154,7 +158,7 @@ struct HTMLRenderer : OutputDev
     virtual void eoClip(GfxState * state);
     virtual void clipToStrokePath(GfxState * state);
     
-    virtual void drawString(GfxState * state, const GooString * s);
+    virtual void drawString(GfxState * state, DrawStringArg s) override;
 
     virtual void drawImage(GfxState * state, Object * ref, Stream * str,
                  int width, int height, GfxImageColorMap * colorMap,
@@ -174,14 +178,18 @@ struct HTMLRenderer : OutputDev
     virtual void eoFill(GfxState *state);
     virtual bool axialShadedFill(GfxState *state, GfxAxialShading *shading, double tMin, double tMax);
 
-  virtual void beginTransparencyGroup(GfxState * /*state*/, const double * /*bbox*/,
+  virtual void beginTransparencyGroup(GfxState * /*state*/, TransparencyBBoxArg /*bbox*/,
                                       GfxColorSpace * /*blendingColorSpace*/,
                                       bool /*isolated*/, bool /*knockout*/,
-                                      bool /*forSoftMask*/);
-  virtual void endTransparencyGroup(GfxState * /*state*/);
+                                      bool /*forSoftMask*/) override;
+  virtual void endTransparencyGroup(GfxState * /*state*/) override;
 
 
     virtual void processLink(AnnotLink * al);
+
+    // marked content (tagged PDF), used by the semantic layer
+    virtual void beginMarkedContent(MarkedContentNameArg name, Dict * properties) override;
+    virtual void endMarkedContent(GfxState * state) override;
 
     /*
      * Covered text handling.
@@ -379,6 +387,26 @@ protected:
 
     CoveredTextDetector covered_text_detector;
     DrawingTracer tracer;
+
+    ////////////////////////////////////////////////////
+    // semantic layer (tables / paragraphs)
+    ////////////////////////////////////////////////////
+    // run the analysis of the current page, before its text is dumped
+    void analyze_page_semantics(void);
+    // per drawn char (same index as covered_text_detector): marked content id, font size (pt)
+    std::vector<int> char_mcids;
+    // baseline direction of each char (tracer space), two values per char
+    std::vector<float> char_dirs;
+    std::vector<float> char_ems;
+    // per drawn char: the unicode text according to Poppler (ToUnicode / glyph names), UTF-8;
+    // differs from the HTML text when pdf2htmlEX had to remap the glyph (private use area)
+    std::vector<std::string> char_unicode;
+    std::vector<int> mcid_stack;
+    std::vector<semantic::RawRule> page_rules;
+    std::unique_ptr<semantic::StructureMapper> structure_mapper;
+    std::unique_ptr<semantic::SemanticWriter> semantic_writer;
+    semantic::PageResult cur_semantic;
+    SemanticTags cur_semantic_tags;
 };
 
 } //namespace pdf2htmlEX
