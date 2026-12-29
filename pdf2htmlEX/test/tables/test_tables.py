@@ -33,6 +33,7 @@ OPTIONS = {
     'borderless': ['--table-detect', 'all'],
     'twocolumn': ['--table-detect', 'all'],
     'office_ligatures': ['--tounicode', '1'],  # as the document job converts
+    'office_nbsp': ['--tounicode', '1'],
 }
 
 
@@ -274,6 +275,17 @@ class TableTests(unittest.TestCase):
         letters = unicodedata.normalize('NFKC', text)
         for word in ('financijski', 'Fluktuacija', 'fiksnih', 'efikasnost'):
             self.assertIn(word, letters)
+
+    def test_no_break_spaces_stay_spaces(self):
+        # Word cells and a thousands separator hold a no-break space, in a font the
+        # subset gives a code whose base-encoding name is "seven": the HTML text has spaces
+        with open(os.path.join(self.out, 'office_nbsp.html'), encoding='utf-8') as f:
+            body = re.search(r'<div id="page-container">(.*)</div>', f.read(), re.S).group(1)
+        text = ' '.join(re.sub(r'<[^>]+>', ' ', body).split())
+        self.assertFalse([c for c in text if 0xE000 <= ord(c) <= 0xF8FF or ord(c) >= 0xF0000])
+        self.assertIn('1 234 567,89', text)
+        self.assertIn('Stanje 1. siječnja 7.800.000,00 48.626.718,00 Ostale', text)
+        self.assertIn('Stanje 31. prosinca 88.269.077,36', text)
 
     def test_tagged_spacer_rows_and_columns_dropped(self):
         t = self.results['tagged_spacer']['tables'][0]

@@ -14,6 +14,11 @@ TAGGED='pdf:writer_pdf_Export:{"UseTaggedPDF":{"type":"boolean","value":true}}'
 for f in office_*.html; do
     soffice -env:UserInstallation=file:///tmp/lo-profile --headless --infilter="HTML (StarWriter)" --convert-to pdf --outdir "$OUT" "$f" >/dev/null
 done
+# Word cells that hold only a no-break space, in Verdana, which the document job's image lacks:
+# with its fonts LibreOffice gives the space a subset code whose base-encoding name is a digit
+python3 office_nbsp.py office_nbsp.docx
+soffice -env:UserInstallation=file:///tmp/lo-profile --headless --convert-to pdf --outdir "$OUT" office_nbsp.docx >/dev/null
+rm -f office_nbsp.docx
 for f in tagged_*.html; do
     soffice -env:UserInstallation=file:///tmp/lo-profile --headless --infilter="HTML (StarWriter)" --convert-to "$TAGGED" --outdir "$OUT" "$f" >/dev/null
 done

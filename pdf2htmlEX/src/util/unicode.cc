@@ -126,6 +126,11 @@ Unicode check_unicode(Unicode const * u, int len, CharCode code, GfxFont * font)
     {
         if(!is_illegal_unicode(*u))
             return *u;
+        // A no-break space is a space. It is not written as itself, because CSS word-spacing
+        // applies to it, and not from its glyph name: a subset font names the code's slot in
+        // the base encoding, so LibreOffice's no-break space became "D", "K" or "7".
+        if(*u == 0xA0)
+            return ' ';
     }
 
     Unicode ligature = latin_ligature(u, len);
